@@ -1,0 +1,50 @@
+name: Release Please
+
+# Opens/updates the release PR from conventional commits on main; merging it tags vX.Y.Z
+# and publishes a GitHub release. Callers pin the release commit SHA with a "# vX.Y.Z"
+# comment, which Renovate bumps. The major tag (v1) follows the latest release.
+on:
+  push:
+    branches:
+      - main
+  # Re-syncs the major tag by hand, e.g. after a failed run.
+  workflow_dispatch:
+
+# Every step authenticates with the ACTIONS_RELEASE PAT; GITHUB_TOKEN needs nothing.
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: homelab-runners
+    steps:
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          # A PAT: the org doesn't let GITHUB_TOKEN open PRs (milanoid-labs-terraform secrets.tf).
+          token: ${{ secrets.ACTIONS_RELEASE }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      # Derived from the latest release on every run, not from release-please's outputs: a
+      # re-run, or a release-please step that failed after creating the release, still
+      # moves the tag. A no-op when it is already in place.
+      - name: Move the major tag to the latest release
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ secrets.ACTIONS_RELEASE }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
+          [[ $tag =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] || { echo "::error::latest release tag '$tag' is not vX.Y.Z"; exit 1; }
+          major="v${BASH_REMATCH[1]}"
+          sha=$(gh api "repos/$REPO/commits/$tag" --jq .sha)
+          current=$(gh api "repos/$REPO/commits/$major" --jq .sha 2>/dev/null || true)
+          if [ "$current" = "$sha" ]; then
+            echo "$major already at $tag ($sha)"
+          elif [ -n "$current" ]; then
+            gh api -X PATCH "repos/$REPO/git/refs/tags/$major" -f sha="$sha" -F force=true >/dev/null
+            echo "Moved $major to $tag ($sha)"
+          else
+            gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$major" -f sha="$sha" >/dev/null
+            echo "Created $major at $tag ($sha)"
+          fi
