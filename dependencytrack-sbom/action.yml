@@ -1,0 +1,115 @@
+name: DependencyTrack SBOM
+description: >
+  Generates a CycloneDX SBOM with Trivy (of a local image or a directory) and uploads it to
+  DependencyTrack as <project-name> <project-version> under <parent-name>. Fails if the
+  upload or DT's processing of the BOM fails, so run it before pushing the image.
+  The older active versions of the project are then marked inactive.
+
+inputs:
+  scan-type:
+    description: "image (a local/daemon image ref) or rootfs (a directory holding a root filesystem)"
+    default: image
+  target:
+    description: Image ref (scan-type image) or directory (scan-type rootfs).
+    required: true
+  project-name:
+    description: DT project name, by convention the image name (e.g. homelab-runner).
+    required: true
+  project-version:
+    description: DT project version, by convention the image tag.
+    required: true
+  parent-name:
+    description: DT parent project, by convention the repo name. Must exist (dependencytrack-config-terraform).
+    required: true
+  api-key:
+    description: Key of DT's Automation team (org secret DEPENDENCYTRACK_API_KEY).
+    required: true
+  url:
+    description: DependencyTrack base URL (LAN-only, so the job must run on homelab runners).
+    default: http://dependencytrack.milanoid.net
+  timeout:
+    description: Seconds to wait for DT to process the BOM.
+    default: "180"
+
+outputs:
+  sbom-path:
+    description: Path of the generated CycloneDX SBOM.
+    value: ${{ steps.paths.outputs.sbom }}
+  project-uuid:
+    description: UUID of the DT project the BOM went to.
+    value: ${{ steps.upload.outputs.project-uuid }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check inputs
+      id: paths
+      shell: bash
+      env:
+        SCAN_TYPE: ${{ inputs.scan-type }}
+      run: |
+        case "$SCAN_TYPE" in image|rootfs) ;; *) echo "::error::scan-type must be image or rootfs, got '$SCAN_TYPE'"; exit 1;; esac
+        echo "sbom=$RUNNER_TEMP/dependencytrack-sbom/sbom.cdx.json" >> "$GITHUB_OUTPUT"
+        mkdir -p "$RUNNER_TEMP/dependencytrack-sbom"
+
+    # cyclonedx output: Trivy lists components only (no vulnerability scan, DT does that),
+    # so it needs no vulnerability DB. An image ref is read from the local Docker daemon first.
+    - name: Generate SBOM
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      with:
+        scan-type: ${{ inputs.scan-type }}
+        image-ref: ${{ inputs.scan-type == 'image' && inputs.target || '' }}
+        scan-ref: ${{ inputs.scan-type == 'rootfs' && inputs.target || '' }}
+        format: cyclonedx
+        output: ${{ steps.paths.outputs.sbom }}
+
+    - name: Upload SBOM to DependencyTrack
+      id: upload
+      shell: bash
+      env:
+        DT_URL: ${{ inputs.url }}
+        DT_API_KEY: ${{ inputs.api-key }}
+        SBOM: ${{ steps.paths.outputs.sbom }}
+        NAME: ${{ inputs.project-name }}
+        VERSION: ${{ inputs.project-version }}
+        PARENT: ${{ inputs.parent-name }}
+        TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        set -euo pipefail
+        [ -n "$DT_API_KEY" ] || { echo "::error::api-key is empty (is DEPENDENCYTRACK_API_KEY shared with this repo?)"; exit 1; }
+        [ -s "$SBOM" ] || { echo "::error::Trivy wrote no SBOM to $SBOM"; exit 1; }
+        api="${DT_URL%/}/api/v1"
+        dt() { curl -fsS --retry 3 --retry-connrefused -H "X-Api-Key: $DT_API_KEY" "$@"; }
+
+        echo "SBOM: $(jq '.components | length' "$SBOM") components"
+        resp=$(dt -X POST "$api/bom" \
+          --form-string "projectName=$NAME" --form-string "projectVersion=$VERSION" \
+          --form-string "parentName=$PARENT" --form-string autoCreate=true \
+          --form-string isLatest=true -F "bom=@$SBOM")
+        token=$(jq -er .token <<<"$resp")
+        uuid=$(jq -er .projectUuid <<<"$resp")
+        echo "project-uuid=$uuid" >> "$GITHUB_OUTPUT"
+
+        # Wait until DT has processed the BOM; a BOM it rejects must fail the job.
+        deadline=$((SECONDS + TIMEOUT))
+        while :; do
+          st=$(dt "$api/event/token/$token")
+          [ "$(jq -r .processing <<<"$st")" = false ] && break
+          (( SECONDS < deadline )) || { echo "::error::DT still processing the BOM after ${TIMEOUT}s"; exit 1; }
+          sleep 3
+        done
+        status=$(jq -r '.status // "COMPLETED"' <<<"$st")
+        [ "$status" = COMPLETED ] || { echo "::error::DT failed to process the BOM (status $status)"; exit 1; }
+
+        # Only the latest version should count in the metrics: mark older ones inactive.
+        # Version-less projects (the parents) are left alone, even when the name matches.
+        dt -G "$api/project" --data-urlencode "name=$NAME" \
+          --data-urlencode excludeInactive=true --data-urlencode pageSize=500 \
+          | jq -r --arg n "$NAME" --arg new "$uuid" \
+              '.[] | select(.name == $n and .uuid != $new and .version != null) | .uuid' \
+          | while read -r old; do
+              dt -X PATCH "$api/project/$old" -H "Content-Type: application/json" -d '{"active": false}' >/dev/null
+              echo "Marked $NAME project $old inactive"
+            done
+
+        echo "Uploaded $NAME $VERSION ($status): ${DT_URL%/}/projects/$uuid" | tee -a "$GITHUB_STEP_SUMMARY"
