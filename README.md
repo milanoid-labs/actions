@@ -13,9 +13,13 @@ is back.
 
 DT project model: one version-less parent per repo (managed in
 [dependencytrack-config-terraform](https://github.com/milanoid-labs/dependencytrack-config-terraform)),
-and one child project per image release (`<image> <tag>`), created by the upload. After the
-upload, the older versions of the same project are marked inactive, so only the latest counts
-in the metrics.
+and one child project per image release (`<image> <tag>`), created (active) by the upload.
+
+After the push succeeds, **dependencytrack-promote** makes that version the latest and marks
+the older versions of the same name under the same parent inactive, so only the latest
+counts in the metrics. "Older" is by version sort (`sort -V`). Re-running an older build is
+safe: that version stays active but is not promoted, and the newer one is left alone. A failed
+push leaves the previous release as latest.
 
 Requirements: a `homelab-runners*` runner (DT is LAN-only), the org secret
 `DEPENDENCYTRACK_API_KEY` shared with the repo (milanoid-labs-terraform `secrets.tf`), and
@@ -30,6 +34,7 @@ the parent project in DT.
     tags: local/my-image:ci
 
 - name: SBOM to DependencyTrack
+  id: sbom
   if: github.event_name != 'pull_request'
   uses: milanoid-labs/actions/dependencytrack-sbom@<sha> # v1
   with:
@@ -46,7 +51,17 @@ the parent project in DT.
     context: .
     push: true      # same inputs as the first build, so it comes from the build cache
     tags: ghcr.io/milanoid-labs/my-image:${{ steps.tag.outputs.tag }}
+
+- name: Promote in DependencyTrack
+  if: github.event_name != 'pull_request'
+  uses: milanoid-labs/actions/dependencytrack-promote@<sha> # v1
+  with:
+    project-uuid: ${{ steps.sbom.outputs.project-uuid }}
+    api-key: ${{ secrets.DEPENDENCYTRACK_API_KEY }}
 ```
+
+The image must be in the local Docker daemon (`load: true`): Trivy never falls back to a
+registry, so a missing image fails the step instead of describing some other image.
 
 For something that is not a container image (e.g. a VM disk), copy its root filesystem's
 package databases into a directory and use `scan-type: rootfs`, `target: <dir>`.
@@ -63,3 +78,8 @@ package databases into a directory and use `scan-type: rootfs`, `target: <dir>`.
 | `timeout` | `180` | seconds to wait for DT to process the BOM |
 
 Outputs: `sbom-path`, `project-uuid`.
+
+## dependencytrack-promote
+
+Inputs: `project-uuid` (from dependencytrack-sbom), `api-key`, `url` (same default).
+Run it only after the push has succeeded.
