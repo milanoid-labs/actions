@@ -1,0 +1,129 @@
+name: DependencyTrack SBOM
+description: >
+  Generates a CycloneDX SBOM with Trivy (of a local image or a directory) and uploads it to
+  DependencyTrack as <project-name> <project-version> under <parent-name>. Fails if the
+  upload or DT's processing of the BOM fails, so run it before pushing the image. After the
+  push succeeds, run dependencytrack-promote to make this version the latest.
+
+inputs:
+  scan-type:
+    description: "image (an image in the local Docker daemon) or rootfs (a directory holding a root filesystem)"
+    default: image
+  target:
+    description: Local image ref (scan-type image) or directory (scan-type rootfs).
+    required: true
+  project-name:
+    description: DT project name, by convention the image name (e.g. homelab-runner).
+    required: true
+  project-version:
+    description: DT project version, by convention the image tag.
+    required: true
+  parent-name:
+    description: DT parent project, by convention the repo name. Must exist (dependencytrack-config-terraform).
+    required: true
+  api-key:
+    description: Key of DT's Automation team (org secret DEPENDENCYTRACK_API_KEY).
+    required: true
+  url:
+    description: DependencyTrack base URL (LAN-only, so the job must run on homelab runners).
+    default: http://dependencytrack.milanoid.net
+  timeout:
+    description: Seconds to wait for DT to process the BOM.
+    default: "180"
+
+outputs:
+  sbom-path:
+    description: Path of the generated CycloneDX SBOM.
+    value: ${{ steps.check.outputs.sbom }}
+  project-uuid:
+    description: UUID of the DT project the BOM went to; pass it to dependencytrack-promote.
+    value: ${{ steps.upload.outputs.project-uuid }}
+
+runs:
+  using: composite
+  steps:
+    # GitHub doesn't enforce `required` on composite inputs. An empty version would make DT
+    # import into the version-less parent; an empty rootfs target would scan the workspace.
+    - name: Check inputs
+      id: check
+      shell: bash
+      env:
+        SCAN_TYPE: ${{ inputs.scan-type }}
+        TARGET: ${{ inputs.target }}
+        NAME: ${{ inputs.project-name }}
+        VERSION: ${{ inputs.project-version }}
+        PARENT: ${{ inputs.parent-name }}
+        API_KEY: ${{ inputs.api-key }}
+        TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        err=0
+        case "$SCAN_TYPE" in image|rootfs) ;; *) echo "::error::scan-type must be image or rootfs, got '$SCAN_TYPE'"; err=1;; esac
+        for v in TARGET NAME VERSION PARENT; do
+          [ -n "${!v// /}" ] || { echo "::error::input for $v is empty"; err=1; }
+        done
+        [ -n "$API_KEY" ] || { echo "::error::api-key is empty (is DEPENDENCYTRACK_API_KEY shared with this repo?)"; err=1; }
+        [[ $TIMEOUT =~ ^[0-9]+$ ]] || { echo "::error::timeout must be a number of seconds, got '$TIMEOUT'"; err=1; }
+        if [ "$SCAN_TYPE" = rootfs ] && [ ! -d "$TARGET" ]; then echo "::error::target '$TARGET' is not a directory"; err=1; fi
+        [ "$err" = 0 ] || exit 1
+        mkdir -p "$RUNNER_TEMP/dependencytrack-sbom"
+        echo "sbom=$RUNNER_TEMP/dependencytrack-sbom/sbom.cdx.json" >> "$GITHUB_OUTPUT"
+
+    # cyclonedx output: Trivy lists components only (no vulnerability scan, DT does that).
+    # TRIVY_IMAGE_SRC=docker: read the image from the local daemon only, never pull a
+    # (possibly older) image of the same name from a registry. The cache lives outside the
+    # workspace, so it can't leak into the build context of the push that follows.
+    - name: Generate SBOM
+      uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      env:
+        TRIVY_IMAGE_SRC: docker
+      with:
+        scan-type: ${{ inputs.scan-type }}
+        image-ref: ${{ inputs.scan-type == 'image' && inputs.target || '' }}
+        scan-ref: ${{ inputs.scan-type == 'rootfs' && inputs.target || '' }}
+        format: cyclonedx
+        output: ${{ steps.check.outputs.sbom }}
+        cache-dir: ${{ runner.temp }}/trivy-cache
+
+    - name: Upload SBOM to DependencyTrack
+      id: upload
+      shell: bash
+      env:
+        DT_URL: ${{ inputs.url }}
+        DT_API_KEY: ${{ inputs.api-key }}
+        SBOM: ${{ steps.check.outputs.sbom }}
+        NAME: ${{ inputs.project-name }}
+        VERSION: ${{ inputs.project-version }}
+        PARENT: ${{ inputs.parent-name }}
+        TIMEOUT: ${{ inputs.timeout }}
+      run: |
+        set -euo pipefail
+        [ -s "$SBOM" ] || { echo "::error::Trivy wrote no SBOM to $SBOM"; exit 1; }
+        api="${DT_URL%/}/api/v1"
+        # The key goes in a private file, not on curl's command line (visible in ps).
+        hdr=$(umask 077; mktemp "$RUNNER_TEMP/dt-hdr.XXXXXX")
+        trap 'rm -f "$hdr"' EXIT
+        printf 'X-Api-Key: %s\n' "$DT_API_KEY" > "$hdr"
+        dt() { curl -fsS --retry 3 --retry-connrefused -H "@$hdr" "$@"; }
+
+        echo "SBOM: $(jq '.components | length' "$SBOM") components"
+        # Not isLatest: dependencytrack-promote sets it once the image is actually pushed.
+        resp=$(dt -X POST "$api/bom" \
+          --form-string "projectName=$NAME" --form-string "projectVersion=$VERSION" \
+          --form-string "parentName=$PARENT" --form-string autoCreate=true \
+          --form-string isActive=true -F "bom=@$SBOM")
+        token=$(jq -er .token <<<"$resp")
+        uuid=$(jq -er .projectUuid <<<"$resp")
+        echo "project-uuid=$uuid" >> "$GITHUB_OUTPUT"
+
+        # Wait until DT has processed the BOM; a BOM it rejects must fail the job.
+        deadline=$((SECONDS + TIMEOUT))
+        while :; do
+          st=$(dt "$api/event/token/$token")
+          [ "$(jq -r .processing <<<"$st")" = false ] && break
+          (( SECONDS < deadline )) || { echo "::error::DT still processing the BOM after ${TIMEOUT}s"; exit 1; }
+          sleep 3
+        done
+        status=$(jq -r '.status // "COMPLETED"' <<<"$st")
+        [ "$status" = COMPLETED ] || { echo "::error::DT failed to process the BOM (status $status)"; exit 1; }
+
+        echo "Uploaded $NAME $VERSION: ${DT_URL%/}/projects/$uuid" | tee -a "$GITHUB_STEP_SUMMARY"

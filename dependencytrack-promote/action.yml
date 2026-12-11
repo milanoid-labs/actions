@@ -1,0 +1,61 @@
+name: DependencyTrack promote
+description: >
+  Run after the image is pushed: makes the DT project version that dependencytrack-sbom
+  uploaded the latest, and marks older versions of it (same name, same parent) inactive, so
+  only the latest counts in the metrics. Re-running an older build changes nothing: a
+  version that is not the newest by version sort stays active but is not promoted.
+
+inputs:
+  project-uuid:
+    description: The project-uuid output of dependencytrack-sbom.
+    required: true
+  api-key:
+    description: Key of DT's Automation team (org secret DEPENDENCYTRACK_API_KEY).
+    required: true
+  url:
+    description: DependencyTrack base URL.
+    default: http://dependencytrack.milanoid.net
+
+runs:
+  using: composite
+  steps:
+    - name: Promote in DependencyTrack
+      shell: bash
+      env:
+        DT_URL: ${{ inputs.url }}
+        DT_API_KEY: ${{ inputs.api-key }}
+        UUID: ${{ inputs.project-uuid }}
+      run: |
+        set -euo pipefail
+        [ -n "$UUID" ] || { echo "::error::project-uuid is empty"; exit 1; }
+        [ -n "$DT_API_KEY" ] || { echo "::error::api-key is empty"; exit 1; }
+        api="${DT_URL%/}/api/v1"
+        hdr=$(umask 077; mktemp "$RUNNER_TEMP/dt-hdr.XXXXXX")
+        trap 'rm -f "$hdr"' EXIT
+        printf 'X-Api-Key: %s\n' "$DT_API_KEY" > "$hdr"
+        dt() { curl -fsS --retry 3 --retry-connrefused -H "@$hdr" "$@"; }
+
+        p=$(dt "$api/project/$UUID")
+        name=$(jq -er .name <<<"$p")
+        version=$(jq -er .version <<<"$p")
+        parent=$(jq -er .parent.uuid <<<"$p")
+
+        # Siblings: active, versioned, same name and same parent. A same-named project
+        # elsewhere (another repo's, or a parentless one managed in tofu) is never touched.
+        siblings=$(dt -G "$api/project" --data-urlencode "name=$name" \
+            --data-urlencode excludeInactive=true --data-urlencode pageSize=500 \
+          | jq -c --arg n "$name" --arg p "$parent" \
+              '[.[] | select(.name == $n and .version != null and .parent.uuid == $p) | {uuid, version}]')
+        newest=$(jq -r '.[].version' <<<"$siblings" | sort -V | tail -n1)
+        if [ "$newest" != "$version" ]; then
+          echo "::notice::$name $version is older than active $newest: left active, not promoted"
+          exit 0
+        fi
+
+        dt -X PATCH "$api/project/$UUID" -H "Content-Type: application/json" -d '{"isLatest": true}' >/dev/null
+        jq -r --arg u "$UUID" '.[] | select(.uuid != $u) | "\(.uuid) \(.version)"' <<<"$siblings" \
+          | while read -r old oldv; do
+              dt -X PATCH "$api/project/$old" -H "Content-Type: application/json" -d '{"active": false}' >/dev/null
+              echo "Marked $name $oldv inactive"
+            done
+        echo "Promoted $name $version to latest: ${DT_URL%/}/projects/$UUID" | tee -a "$GITHUB_STEP_SUMMARY"
