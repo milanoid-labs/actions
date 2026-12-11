@@ -1,0 +1,38 @@
+name: Release Please
+
+# Opens/updates the release PR from conventional commits on main; merging it tags vX.Y.Z
+# and publishes a GitHub release. Callers pin the release commit SHA with a "# vX.Y.Z"
+# comment, which Renovate bumps. The major tag (v1) is moved along for anyone who wants it.
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: homelab-runners
+    steps:
+      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        id: release
+        with:
+          # A PAT: the org doesn't let GITHUB_TOKEN open PRs (milanoid-labs-terraform secrets.tf).
+          token: ${{ secrets.ACTIONS_RELEASE }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: Move the major tag
+        if: steps.release.outputs.release_created
+        env:
+          GH_TOKEN: ${{ secrets.ACTIONS_RELEASE }}
+          MAJOR: v${{ steps.release.outputs.major }}
+          SHA: ${{ steps.release.outputs.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          # PATCH moves an existing tag; POST creates it the first time.
+          gh api -X PATCH "repos/$REPO/git/refs/tags/$MAJOR" -f sha="$SHA" -F force=true \
+            || gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$MAJOR" -f sha="$SHA"
+          echo "Moved $MAJOR to $SHA"
