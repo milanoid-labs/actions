@@ -88,5 +88,5 @@ Run it only after the push has succeeded.
 
 [release-please](https://github.com/googleapis/release-please) opens a release PR from
 conventional commits on `main` (`feat:` minor, `fix:` patch, `feat!:` major). Merging it tags
-`vX.Y.Z`, publishes a GitHub release with the changelog, and moves the major tag (`v1`).
+`vX.Y.Z`, publishes a GitHub release with the changelog, and moves the major tag (`v1`) to it (re-run the workflow by hand to re-sync the tag).
 Pin callers to the release commit SHA with a `# vX.Y.Z` comment; Renovate bumps them.
