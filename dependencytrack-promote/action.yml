@@ -2,8 +2,10 @@ name: DependencyTrack promote
 description: >
   Run after the image is pushed: makes the DT project version that dependencytrack-sbom
   uploaded the latest, and marks older versions of it (same name, same parent) inactive, so
-  only the latest counts in the metrics. Re-running an older build changes nothing: a
-  version that is not the newest by version sort stays active but is not promoted.
+  only the latest counts in the metrics. Newest means: highest version prefix (the part
+  before the first '-', version-sorted: the date of a date-sha tag, the release of a semver
+  one), and on a tie the most recent SBOM upload. Re-running an older build changes
+  nothing: a version that is not the newest stays active but is not promoted.
 
 inputs:
   project-uuid:
@@ -45,8 +47,13 @@ runs:
         siblings=$(dt -G "$api/project" --data-urlencode "name=$name" \
             --data-urlencode excludeInactive=true --data-urlencode pageSize=500 \
           | jq -c --arg n "$name" --arg p "$parent" \
-              '[.[] | select(.name == $n and .version != null and .parent.uuid == $p) | {uuid, version}]')
-        newest=$(jq -r '.[].version' <<<"$siblings" | sort -V | tail -n1)
+              '[.[] | select(.name == $n and .version != null and .parent.uuid == $p)
+                | {uuid, version, uploaded: (.lastBomImport // 0)}]')
+        # Not plain sort -V on the version: two date-sha tags of one day would be ordered by
+        # their commit hashes. The prefix keeps an older day's re-run from being promoted;
+        # within a prefix, the later upload is the later build.
+        newest=$(jq -r '.[] | [(.version | split("-")[0]), .uploaded, .version] | @tsv' <<<"$siblings" \
+          | sort -t $'\t' -k1,1V -k2,2n | tail -n1 | cut -f3)
         if [ "$newest" != "$version" ]; then
           echo "::notice::$name $version is older than active $newest: left active, not promoted"
           exit 0
