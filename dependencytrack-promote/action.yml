@@ -1,16 +1,28 @@
 name: DependencyTrack promote
 description: >
-  Run after the image is pushed: makes the DT project version that dependencytrack-sbom
-  uploaded the latest, and marks older versions of it (same name, same parent) inactive, so
-  only the latest counts in the metrics. Newest means: highest version prefix (the part
-  before the first '-', version-sorted: the date of a date-sha tag, the release of a semver
-  one), and on a tie the most recent SBOM upload. Re-running an older build changes
-  nothing: a version that is not the newest stays active but is not promoted.
+  Makes a DT project version the latest and marks the other versions of it (same name, same
+  parent) inactive, so only that one counts in the metrics.
+  After a push (default): promotes the version only if it is the newest. Newest means:
+  highest version prefix (the part before the first '-', version-sorted: the date of a
+  date-sha tag, the release of a semver one), and on a tie the most recent SBOM upload.
+  Re-running an older build changes nothing: it stays active but is not promoted.
+  With deployed: true (run where the version is deployed, e.g. on merge of the manifest that
+  pins it): always promotes it, reactivating it if needed, and marks every other version
+  inactive, newer undeployed builds included. A rollback promotes the older version.
 
 inputs:
   project-uuid:
-    description: The project-uuid output of dependencytrack-sbom.
-    required: true
+    description: The project-uuid output of dependencytrack-sbom. Or give project-name and project-version.
+    required: false
+  project-name:
+    description: DT project name, with project-version, to look the version up instead of project-uuid.
+    required: false
+  project-version:
+    description: DT project version (the image tag). A version DT doesn't have is a warning, not an error.
+    required: false
+  deployed:
+    description: "'true' when this version is the one deployed: promote it even if it isn't the newest."
+    default: 'false'
   api-key:
     description: Key of DT's Automation team (org secret DEPENDENCYTRACK_API_KEY).
     required: true
@@ -27,15 +39,32 @@ runs:
         DT_URL: ${{ inputs.url }}
         DT_API_KEY: ${{ inputs.api-key }}
         UUID: ${{ inputs.project-uuid }}
+        NAME: ${{ inputs.project-name }}
+        VERSION: ${{ inputs.project-version }}
+        DEPLOYED: ${{ inputs.deployed }}
       run: |
         set -euo pipefail
-        [ -n "$UUID" ] || { echo "::error::project-uuid is empty"; exit 1; }
         [ -n "$DT_API_KEY" ] || { echo "::error::api-key is empty"; exit 1; }
+        case "$DEPLOYED" in true|false) ;; *) echo "::error::deployed must be 'true' or 'false', got '$DEPLOYED'"; exit 1 ;; esac
         api="${DT_URL%/}/api/v1"
         hdr=$(umask 077; mktemp "$RUNNER_TEMP/dt-hdr.XXXXXX")
-        trap 'rm -f "$hdr"' EXIT
+        body=$(mktemp "$RUNNER_TEMP/dt-body.XXXXXX")
+        trap 'rm -f "$hdr" "$body"' EXIT
         printf 'X-Api-Key: %s\n' "$DT_API_KEY" > "$hdr"
         dt() { curl -fsS --retry 3 --retry-connrefused -H "@$hdr" "$@"; }
+
+        if [ -z "$UUID" ]; then
+          [ -n "$NAME" ] && [ -n "$VERSION" ] \
+            || { echo "::error::give project-uuid, or project-name and project-version"; exit 1; }
+          code=$(curl -sS --retry 3 --retry-connrefused -H "@$hdr" -o "$body" -w '%{http_code}' \
+            -G "$api/project/lookup" --data-urlencode "name=$NAME" --data-urlencode "version=$VERSION")
+          case "$code" in
+            200) UUID=$(jq -er .uuid "$body") ;;
+            404) echo "::warning::$NAME $VERSION is not in DependencyTrack (no SBOM uploaded for it): nothing promoted"
+                 exit 0 ;;
+            *)   echo "::error::DT lookup of $NAME $VERSION failed: HTTP $code"; exit 1 ;;
+          esac
+        fi
 
         p=$(dt "$api/project/$UUID")
         name=$(jq -er .name <<<"$p")
@@ -52,14 +81,18 @@ runs:
         # Not plain sort -V on the version: two date-sha tags of one day would be ordered by
         # their commit hashes. The prefix keeps an older day's re-run from being promoted;
         # within a prefix, the later upload is the later build.
-        newest=$(jq -r '.[] | [(.version | split("-")[0]), .uploaded, .version] | @tsv' <<<"$siblings" \
-          | sort -t $'\t' -k1,1V -k2,2n | tail -n1 | cut -f3)
-        if [ "$newest" != "$version" ]; then
-          echo "::notice::$name $version is older than active $newest: left active, not promoted"
-          exit 0
+        if [ "$DEPLOYED" = false ]; then
+          newest=$(jq -r '.[] | [(.version | split("-")[0]), .uploaded, .version] | @tsv' <<<"$siblings" \
+            | sort -t $'\t' -k1,1V -k2,2n | tail -n1 | cut -f3)
+          if [ "$newest" != "$version" ]; then
+            echo "::notice::$name $version is older than active $newest: left active, not promoted"
+            exit 0
+          fi
         fi
 
-        dt -X PATCH "$api/project/$UUID" -H "Content-Type: application/json" -d '{"isLatest": true}' >/dev/null
+        # active: a deployed version may have been marked inactive by a newer build's promote.
+        dt -X PATCH "$api/project/$UUID" -H "Content-Type: application/json" \
+          -d '{"isLatest": true, "active": true}' >/dev/null
         jq -r --arg u "$UUID" '.[] | select(.uuid != $u) | "\(.uuid) \(.version)"' <<<"$siblings" \
           | while read -r old oldv; do
               dt -X PATCH "$api/project/$old" -H "Content-Type: application/json" -d '{"active": false}' >/dev/null

@@ -84,8 +84,24 @@ Outputs: `sbom-path`, `project-uuid`.
 
 ## dependencytrack-promote
 
-Inputs: `project-uuid` (from dependencytrack-sbom), `api-key`, `url` (same default).
-Run it only after the push has succeeded.
+Inputs: `project-uuid` (from dependencytrack-sbom) or `project-name` + `project-version`,
+`deployed` (default `false`), `api-key`, `url` (same default).
+
+- After a push (`deployed: false`): run it only after the push has succeeded. It promotes the
+  version only if it is the newest (see above).
+- Where the image is deployed (`deployed: true`), e.g. in the repo that pins it, on merge of
+  the manifest: look the version up by name and tag. It is promoted (and reactivated) even if
+  older, a rollback, and every other version is marked inactive, newer undeployed builds
+  included, so DT's latest is what runs. A tag DT doesn't know (no SBOM uploaded) is a warning.
+
+```yaml
+- uses: milanoid-labs/actions/dependencytrack-promote@<sha> # v1
+  with:
+    project-name: kubevirt-scaleset
+    project-version: ${{ steps.deployed.outputs.scaler-tag }}
+    deployed: true
+    api-key: ${{ secrets.DEPENDENCYTRACK_API_KEY }}
+```
 
 ## Releases
 
