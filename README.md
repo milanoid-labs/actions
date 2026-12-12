@@ -17,8 +17,11 @@ and one child project per image release (`<image> <tag>`), created (active) by t
 
 After the push succeeds, **dependencytrack-promote** makes that version the latest and marks
 the older versions of the same name under the same parent inactive, so only the latest
-counts in the metrics. "Older" is by version sort (`sort -V`). Re-running an older build is
-safe: that version stays active but is not promoted, and the newer one is left alone. A failed
+counts in the metrics. "Older" is by version prefix (the part before the first `-`,
+version-sorted: the date of a `date-sha` tag, the release of a semver one), then by SBOM
+upload time, so two builds of the same day are ordered by when they ran, not by commit hash.
+Re-running an older day's build is safe: that version stays active but is not promoted, and
+the newer one is left alone. A failed
 push leaves the previous release as latest.
 
 Requirements: a `homelab-runners*` runner (DT is LAN-only), the org secret
