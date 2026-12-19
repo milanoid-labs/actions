@@ -1,0 +1,21 @@
+name: Release Please
+description: >
+  Opens/updates the release PR from conventional commits; merging it creates the tags and
+  GitHub releases. Reads release-please-config.json and .release-please-manifest.json from
+  the root of the calling repo; no checkout needed.
+
+inputs:
+  token:
+    description: >
+      PAT with contents and pull requests write on the calling repo. Not GITHUB_TOKEN: the org
+      doesn't let it open PRs, and tags it creates don't trigger other workflows.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+      with:
+        token: ${{ inputs.token }}
+        config-file: release-please-config.json
+        manifest-file: .release-please-manifest.json

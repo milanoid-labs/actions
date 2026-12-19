@@ -103,6 +103,30 @@ Inputs: `project-uuid` (from dependencytrack-sbom) or `project-name` + `project-
     api-key: ${{ secrets.DEPENDENCYTRACK_API_KEY }}
 ```
 
+## release-please
+
+Runs release-please in the calling repo, which needs `release-please-config.json` and
+`.release-please-manifest.json` in its root. No checkout needed.
+
+```yaml
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  release-please:
+    runs-on: homelab-runners
+    steps:
+      - uses: milanoid-labs/actions/release-please@v1
+        with:
+          token: ${{ secrets.MY_REPO_PAT }}
+```
+
+`token` is a PAT with contents and pull requests write on the calling repo.
+
 ## Releases
 
 [release-please](https://github.com/googleapis/release-please) opens a release PR from
