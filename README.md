@@ -103,7 +103,7 @@ Inputs: `project-uuid` (from dependencytrack-sbom) or `project-name` + `project-
     api-key: ${{ secrets.DEPENDENCYTRACK_API_KEY }}
 ```
 
-## release-please
+## release-please-shared
 
 Runs release-please in the calling repo, which needs `release-please-config.json` and
 `.release-please-manifest.json` in its root. No checkout needed.
@@ -120,7 +120,7 @@ jobs:
   release-please:
     runs-on: homelab-runners
     steps:
-      - uses: milanoid-labs/actions/release-please@release-please-v1
+      - uses: milanoid-labs/actions/release-please-shared@release-please-shared-v1
         with:
           token: ${{ secrets.MY_REPO_PAT }}
 ```
@@ -132,10 +132,9 @@ jobs:
 [release-please](https://github.com/googleapis/release-please) versions each action on its own,
 from conventional commits on `main` that change files in its directory (`feat:` minor, `fix:`
 patch, `feat!:` major). Merging the release PR tags `<action>-vX.Y.Z`, publishes a GitHub
-release with the changelog, and moves the action's major tag (`<action>-v1`) to it (re-run the
-workflow by hand to re-sync the tags).
+release with the changelog, and moves the action's major tag (`<action>-v1`) to it.
 
-Callers use the major tag, e.g. `milanoid-labs/actions/release-please@release-please-v1`. A new
+Callers use the major tag, e.g. `milanoid-labs/actions/release-please-shared@release-please-shared-v1`. A new
 action needs an entry in `release-please-config.json`.
 
 The repo-wide tags stop at `v1.1.0`, and `v1` no longer moves. The dependencytrack actions get

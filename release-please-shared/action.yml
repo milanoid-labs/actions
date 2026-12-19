@@ -1,4 +1,4 @@
-name: Release Please
+name: Release Please (shared)
 description: >
   Opens/updates the release PR from conventional commits; merging it creates the tags and
   GitHub releases. Reads release-please-config.json and .release-please-manifest.json from

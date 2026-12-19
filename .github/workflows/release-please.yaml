@@ -7,8 +7,6 @@ on:
   push:
     branches:
       - main
-  # Re-syncs the major tags by hand, e.g. after a failed run.
-  workflow_dispatch:
 
 # Every step authenticates with the ACTIONS_RELEASE PAT; GITHUB_TOKEN needs nothing.
 permissions: {}
@@ -18,41 +16,26 @@ jobs:
     runs-on: homelab-runners
     steps:
       - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        id: release
         with:
           # A PAT: the org doesn't let GITHUB_TOKEN open PRs (milanoid-labs-terraform secrets.tf).
           token: ${{ secrets.ACTIONS_RELEASE }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 
-      # Derived from the published releases on every run, not from release-please's outputs: a
-      # re-run, or a release-please step that failed after creating a release, still moves
-      # the tags. A no-op for those already in place.
-      - name: Move each action's major tags to its latest release
-        if: ${{ !cancelled() }}
+      # release-please doesn't move major tags itself; its README does it in a step like this.
+      - name: Move the major tag of each released action
+        if: ${{ steps.release.outputs.releases_created == 'true' }}
         env:
           GH_TOKEN: ${{ secrets.ACTIONS_RELEASE }}
-          REPO: ${{ github.repository }}
+          REFS: repos/${{ github.repository }}/git/refs
+          OUTPUTS: ${{ toJSON(steps.release.outputs) }}
         run: |
           set -euo pipefail
-          tags=$(gh api --paginate "repos/$REPO/releases" --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' | sort -V)
-          # Version-sorted, so the last tag seen for a major is its latest.
-          declare -A latest=()
-          while read -r tag; do
-            # Skips the old repo-wide vX.Y.Z releases.
-            if [[ $tag =~ ^(.+-v[0-9]+)\.[0-9]+\.[0-9]+$ ]]; then latest[${BASH_REMATCH[1]}]=$tag; fi
-          done <<<"$tags"
-          for major in "${!latest[@]}"; do
-            tag=${latest[$major]}
-            sha=$(gh api "repos/$REPO/commits/$tag" --jq .sha)
-            # matching-refs matches by prefix, and returns [] (not an error) for a missing tag.
-            current=$(gh api --paginate "repos/$REPO/git/matching-refs/tags/$major" --jq ".[] | select(.ref == \"refs/tags/$major\") | .object.sha")
-            if [ "$current" = "$sha" ]; then
-              echo "$major already at $tag ($sha)"
-            elif [ -n "$current" ]; then
-              gh api -X PATCH "repos/$REPO/git/refs/tags/$major" -f sha="$sha" -F force=true >/dev/null
-              echo "Moved $major to $tag ($sha)"
-            else
-              gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$major" -f sha="$sha" >/dev/null
-              echo "Created $major at $tag ($sha)"
-            fi
-          done
+          jq -r '. as $o | .paths_released | fromjson[] | "\(.)-v\($o[. + "--major"]) \($o[. + "--sha"])"' <<<"$OUTPUTS" |
+            while read -r tag sha; do
+              echo "$tag -> $sha"
+              # Move the tag, or create it on the first release of a major.
+              gh api -X PATCH "$REFS/tags/$tag" -f sha="$sha" -F force=true ||
+                gh api -X POST "$REFS" -f ref="refs/tags/$tag" -f sha="$sha"
+            done

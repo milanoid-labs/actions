@@ -16,10 +16,10 @@
       "include-component-in-tag": true,
       "changelog-path": "CHANGELOG.md"
     },
-    "release-please": {
+    "release-please-shared": {
       "release-type": "simple",
-      "package-name": "release-please",
-      "component": "release-please",
+      "package-name": "release-please-shared",
+      "component": "release-please-shared",
       "include-component-in-tag": true,
       "initial-version": "1.0.0",
       "changelog-path": "CHANGELOG.md"
