@@ -3,12 +3,20 @@ name: Release Please
 # Opens/updates the release PR from conventional commits on main; merging it tags vX.Y.Z
 # and publishes a GitHub release. Callers pin the release commit SHA with a "# vX.Y.Z"
 # comment, which Renovate bumps. The major tag (v1) follows the latest release.
+#
+# Also a reusable workflow: other repos call it with their own PAT and release-please
+# config (see the README).
 on:
   push:
     branches:
       - main
   # Re-syncs the major tag by hand, e.g. after a failed run.
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      ACTIONS_RELEASE:
+        description: PAT with contents and pull requests write on the calling repo.
+        required: true
 
 # Every step authenticates with the ACTIONS_RELEASE PAT; GITHUB_TOKEN needs nothing.
 permissions: {}
@@ -26,9 +34,10 @@ jobs:
 
       # Derived from the latest release on every run, not from release-please's outputs: a
       # re-run, or a release-please step that failed after creating the release, still
-      # moves the tag. A no-op when it is already in place.
+      # moves the tag. A no-op when it is already in place. Only for this repo: callers
+      # have no major tag, and their tags can be per component (backend-vX.Y.Z).
       - name: Move the major tag to the latest release
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && github.repository == 'milanoid-labs/actions' }}
         env:
           GH_TOKEN: ${{ secrets.ACTIONS_RELEASE }}
           REPO: ${{ github.repository }}

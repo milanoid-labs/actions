@@ -103,6 +103,27 @@ Inputs: `project-uuid` (from dependencytrack-sbom) or `project-name` + `project-
     api-key: ${{ secrets.DEPENDENCYTRACK_API_KEY }}
 ```
 
+## release-please (reusable workflow)
+
+Runs release-please in the calling repo, which needs its own `release-please-config.json`
+and `.release-please-manifest.json` in the root, and a PAT with contents and pull requests
+write on that repo (with `GITHUB_TOKEN`, the release tags would not trigger other workflows).
+
+```yaml
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  release-please:
+    uses: milanoid-labs/actions/.github/workflows/release-please.yaml@v1
+    secrets:
+      ACTIONS_RELEASE: ${{ secrets.MY_REPO_PAT }}
+```
+
 ## Releases
 
 [release-please](https://github.com/googleapis/release-please) opens a release PR from
