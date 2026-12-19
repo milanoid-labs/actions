@@ -1,11 +1,27 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
-  "bootstrap-sha": "1b104e7a1abed4be857bafa72e5f525ace93cb18",
+  "bootstrap-sha": "03d2a55afbbf4d905518fe6911b236bbaf17860e",
   "packages": {
-    ".": {
+    "dependencytrack-promote": {
       "release-type": "simple",
-      "package-name": "actions",
-      "include-component-in-tag": false,
+      "package-name": "dependencytrack-promote",
+      "component": "dependencytrack-promote",
+      "include-component-in-tag": true,
+      "changelog-path": "CHANGELOG.md"
+    },
+    "dependencytrack-sbom": {
+      "release-type": "simple",
+      "package-name": "dependencytrack-sbom",
+      "component": "dependencytrack-sbom",
+      "include-component-in-tag": true,
+      "changelog-path": "CHANGELOG.md"
+    },
+    "release-please": {
+      "release-type": "simple",
+      "package-name": "release-please",
+      "component": "release-please",
+      "include-component-in-tag": true,
+      "initial-version": "1.0.0",
       "changelog-path": "CHANGELOG.md"
     }
   }

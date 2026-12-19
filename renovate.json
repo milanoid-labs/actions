@@ -2,5 +2,13 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "config:recommended"
+  ],
+  "packageRules": [
+    {
+      "description": "What our actions use is shipped to callers: fix, not chore, so release-please releases it and the major tag moves.",
+      "matchManagers": ["github-actions"],
+      "matchFileNames": ["*/action.yml"],
+      "semanticCommitType": "fix"
+    }
   ]
 }

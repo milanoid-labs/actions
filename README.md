@@ -120,7 +120,7 @@ jobs:
   release-please:
     runs-on: homelab-runners
     steps:
-      - uses: milanoid-labs/actions/release-please@v1
+      - uses: milanoid-labs/actions/release-please@release-please-v1
         with:
           token: ${{ secrets.MY_REPO_PAT }}
 ```
@@ -129,7 +129,15 @@ jobs:
 
 ## Releases
 
-[release-please](https://github.com/googleapis/release-please) opens a release PR from
-conventional commits on `main` (`feat:` minor, `fix:` patch, `feat!:` major). Merging it tags
-`vX.Y.Z`, publishes a GitHub release with the changelog, and moves the major tag (`v1`) to it (re-run the workflow by hand to re-sync the tag).
-Pin callers to the release commit SHA with a `# vX.Y.Z` comment; Renovate bumps them.
+[release-please](https://github.com/googleapis/release-please) versions each action on its own,
+from conventional commits on `main` that change files in its directory (`feat:` minor, `fix:`
+patch, `feat!:` major). Merging the release PR tags `<action>-vX.Y.Z`, publishes a GitHub
+release with the changelog, and moves the action's major tag (`<action>-v1`) to it (re-run the
+workflow by hand to re-sync the tags).
+
+Callers use the major tag, e.g. `milanoid-labs/actions/release-please@release-please-v1`. A new
+action needs an entry in `release-please-config.json`.
+
+The repo-wide tags stop at `v1.1.0`, and `v1` no longer moves. The dependencytrack actions get
+their own tags (`dependencytrack-sbom-v1`, `dependencytrack-promote-v1`) with their first release
+after that; until then use `@v1`, which is the same code.
