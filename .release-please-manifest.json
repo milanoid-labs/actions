@@ -1,1 +1,4 @@
-{".":"1.1.0"}
+{
+  "dependencytrack-promote": "1.1.0",
+  "dependencytrack-sbom": "1.1.0"
+}
